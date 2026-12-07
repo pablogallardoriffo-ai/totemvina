@@ -451,6 +451,42 @@ self.onmessage = function (e) {
 };
 `;
 
+        // Los Excel de exámenes llegan con encabezados distintos según quién los arme
+        // ("FECHA DE APLICACIÓN", "HORA INICIO (Usar módulos académicos…)",
+        // "Docente (según sábana)", "Carrera Genérica"…). Cada fila se lleva a nombres
+        // canónicos al entrar, así la vista, los filtros y el salvapantallas leen
+        // siempre las mismas claves. Las claves ya vienen en minúsculas, sin tildes y
+        // con guiones bajos (ver processExamenes). Gana la primera columna que calce.
+        const ALIAS_EXAMEN = [
+            ['fecha',       [/^fecha/, /^date$/, /^dia$/]],
+            ['hora_inicio', [/^hora_?inicio/, /^hora_de_inicio/, /^hora$/, /^inicio$/]],
+            ['hora_fin',    [/^hora_?(fin|termino)/, /^hora_de_(fin|termino)/, /^(fin|termino)$/]],
+            ['seccion',     [/^seccion/, /^sigla/, /^codigo/]],
+            ['asignatura',  [/^asignatura/, /^nombre_(de_la_)?asignatura/, /^ramo/]],
+            ['docente',     [/^docente/, /^profesor/]],
+            ['sala',        [/^sala/, /^recinto/]],
+            ['carrera',     [/^carrera/, /^programa/]],
+            ['nivel',       [/^nivel/, /^semestre/]],
+            ['jornada',     [/^jornada/]],
+            ['alumnos',     [/^alumnos/, /^inscritos/, /^matriculados/]]
+        ];
+        const normalizarExamen = (ex) => {
+            if (!ex || typeof ex !== 'object') return ex;
+            const out = { ...ex };
+            const claves = Object.keys(ex).filter(k => !k.startsWith('_label_'));
+            ALIAS_EXAMEN.forEach(([canon, patrones]) => {
+                if (out[canon]) return;
+                const k = claves.find(c => c !== canon && out[c] !== undefined && patrones.some(p => p.test(c)));
+                if (!k) return;
+                out[canon] = out[k];
+                if (out[`_label_${k}`] !== undefined) out[`_label_${canon}`] = out[`_label_${k}`];
+                delete out[k];
+                delete out[`_label_${k}`];
+            });
+            return out;
+        };
+        const normalizarExamenes = (lista) => Array.isArray(lista) ? lista.map(normalizarExamen) : [];
+
         const App = () => {
             const [filterTime, setFilterTime] = useState(new Date());
             // Reloj con segundos usado SOLO por el salvapantallas. Tictaquea cada segundo
@@ -541,7 +577,10 @@ self.onmessage = function (e) {
             // Mapa ID de evento -> { escuela, jornada, asignatura, alumnos }, aportado por la sábana.
             const [metaEventos, setMetaEventos] = useState({});
             const [recursosInfo, setRecursosInfo] = useState({ status: 'idle', nombre: '', fecha: '', filas: 0, bloques: 0, progreso: 0, mensaje: '' });
-            const [examenes, setExamenes] = useState([]);
+            // Todo lo que entra (subida, servidor, realtime, caché) pasa por la normalización,
+            // incluso datos guardados antes de que existiera.
+            const [examenes, setExamenesCrudos] = useState([]);
+            const setExamenes = (lista) => setExamenesCrudos(normalizarExamenes(lista));
             const [examenesInfo, setExamenesInfo] = useState({ status: 'idle', nombre: '', fecha: '', filas: 0, descargando: false });
             // Vista única que ven los estudiantes (configurable desde el panel Admin): 'HORARIOS' | 'EXAMENES'
             const [vistaPublica, setVistaPublica] = useState('HORARIOS');
@@ -1503,6 +1542,13 @@ self.onmessage = function (e) {
                     .replace(/[áàä]/g, 'a').replace(/[éèë]/g, 'e').replace(/[íìï]/g, 'i').replace(/[óòö]/g, 'o').replace(/[úùü]/g, 'u').replace(/ñ/g, 'n')
                     .replace(/[^a-z0-9_]/g, '') || `col${_i}`
                 );
+                // Dos columnas con el mismo título (pasa al copiar "HORA INICIO" para armar
+                // la de término) no deben pisarse: la segunda pasa a llamarse *_2, *_3…
+                const vistos = {};
+                headers.forEach((h, i) => {
+                    vistos[h] = (vistos[h] || 0) + 1;
+                    if (vistos[h] > 1) headers[i] = `${h}_${vistos[h]}`;
+                });
                 const originalHeaders = rawHeaders.map(h => limpiarTexto(h));
                 const exams = [];
                 rows.slice(1).forEach(row => {
@@ -1512,7 +1558,7 @@ self.onmessage = function (e) {
                         const val = limpiarTexto(row[i] !== undefined ? row[i] : '');
                         if (h && val !== '') { obj[h] = val; obj[`_label_${h}`] = originalHeaders[i]; hasValue = true; }
                     });
-                    if (hasValue) exams.push(obj);
+                    if (hasValue) exams.push(normalizarExamen(obj));
                 });
                 return exams.length ? exams : null;
             };
